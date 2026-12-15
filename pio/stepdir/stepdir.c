@@ -13,9 +13,9 @@
 // TMC2209, ...) and counts the steps output. The motor runs forwards, then
 // backwards, and the position is printed while it moves.
 
-// STEP on this GPIO, DIR on the next one
-#ifndef STEPDIR_PIN
-#define STEPDIR_PIN 2
+// STEP on this GPIO, DIR is on STEP_PIN + 1
+#ifndef STEP_PIN
+#define STEP_PIN 2
 #endif
 
 #define STEP_RATE 1000.0f // steps per second
