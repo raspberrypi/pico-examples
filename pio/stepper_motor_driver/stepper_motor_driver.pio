@@ -72,7 +72,7 @@ static inline void stepper_motor_driver_stop(PIO pio, uint sm)
 }
 
 // Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
-static inline int32_t stepper_motor_driver_get_position(PIO pio, uint sm)
+static inline int32_t stepper_motor_driver_get_stepcount(PIO pio, uint sm)
 {
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_y));
     pio_sm_exec(pio, sm, pio_encode_push(false, false));

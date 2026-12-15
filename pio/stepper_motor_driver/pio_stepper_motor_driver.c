@@ -36,17 +36,17 @@ int main() {
         stepper_motor_driver_start(pio, sm, offset, STEP_RATE, true);
         for (int i = 0; i < 10; i++) {
             sleep_ms(200);
-            printf("forwards,  position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
+            printf("forwards,  position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
         }
 
         stepper_motor_driver_set_speed(pio, sm, STEP_RATE, false);
         for (int i = 0; i < 10; i++) {
             sleep_ms(200);
-            printf("backwards, position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
+            printf("backwards, position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
         }
 
         stepper_motor_driver_stop(pio, sm);
-        printf("stopped,   position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
+        printf("stopped,   position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
         sleep_ms(1000);
     }
 }
