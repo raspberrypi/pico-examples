@@ -1,30 +1,6 @@
-;
-; Copyright (c) 2026 Raspberry Pi (Trading) Ltd.
-;
-; SPDX-License-Identifier: BSD-3-Clause
-;
-.pio_version 0 // only requires PIO version 0
-
-; Step/direction generator for stepper motor drivers, with a built-in 32-bit
-; position counter.
-;
-; STEP is driven by side-set. DIR is the OUT pin and also the JMP pin, so the
-; program reads the direction back to decide which way to count.
-;
-; The command word holds the half-period delay; bit 0 is also the DIR level.
-; A new command is picked up (non-blocking) at the start of every half period,
-; so the speed can be changed at any time. When the TX FIFO is empty the current
-; command, saved in X, is kept.
-;
-; Y holds the position. It is decremented (DIR = 0) or incremented (DIR = 1) in
-; the same cycle as the STEP rising edge.
-;
-; With a command value of N (including the DIR bit), every step period takes
-; 2 * N + 14 cycles:
-;   DIR = 0: STEP low for N + 6 cycles, high for N + 8 cycles
-;   DIR = 1: STEP low for N + 8 cycles, high for N + 6 cycles
-; DIR only changes while STEP is low, at least N + 3 cycles before the rising
-; edge. At high step rates, check this against the driver's DIR setup time.
+; Step/dir generator with built-in position counter (RP2040 + RP2350).
+; OSR holds the command: bits 31..1 = half-period delay, bit 0 = DIR. Y holds the position.
+; STEP is side-set; DIR is the OUT pin and also the JMP pin (read back to choose the count direction).
 
 .program stepdir
 .side_set 1 opt
@@ -32,13 +8,13 @@
 .wrap_target
     mov x, osr          side 0      ; STEP falling edge
     pull noblock                    ; newest command, or keep the current one (X)
-    mov pins, osr                   ; DIR = bit 0
+    mov pins, osr                   ; DIR changes only while STEP is low
     mov x, osr
-low_loop:
-    jmp x--, low_loop
+low:
+    jmp x--, low
     jmp pin, step_up
-    jmp y--, high       side 1 [3]  ; STEP rising edge + Y-- in one cycle; [3] keeps
-high:                               ; the period equal to the step_up path
+    jmp y--, high       side 1 [5]  ; Matches step_up plus DIR=1's extra cycle in each delay loop
+high:
     mov x, osr
     pull noblock
     mov x, osr
@@ -58,67 +34,46 @@ step_up_done:
 
 #include "hardware/clocks.h"
 
-// STEP = pin, DIR = pin + 1. Both pins start low, the position starts at 0 and
-// the state machine is left stopped.
-static inline void stepdir_program_init(PIO pio, uint sm, uint offset, uint pin) {
-    uint64_t pin_mask = 3ull << pin;
-    pio_sm_set_pins_with_mask64(pio, sm, 0, pin_mask);
-    pio_sm_set_pindirs_with_mask64(pio, sm, pin_mask, pin_mask);
+// pin = STEP, pin + 1 = DIR; the state machine is left stopped
+static inline void stepdir_program_init(PIO pio, uint sm, uint offset, uint pin)
+{
     pio_gpio_init(pio, pin);
     pio_gpio_init(pio, pin + 1);
-
-    // DIR is written and read back by this state machine only a few cycles
-    // apart, so skip the 2-cycle input synchronizer on that pin
-    uint64_t dir_mask = 1ull << (pin + 1);
-    pio_set_input_sync_bypass_with_mask64(pio, dir_mask, dir_mask);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 2, true);
 
     pio_sm_config c = stepdir_program_get_default_config(offset);
     sm_config_set_sideset_pins(&c, pin);
     sm_config_set_out_pins(&c, pin + 1, 1);
     sm_config_set_jmp_pin(&c, pin + 1);
     pio_sm_init(pio, sm, offset, &c);
-
-    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0));
 }
 
-// Set the step rate in steps per second, dir = true counts up. Takes effect at
-// the start of the next half period. Rates above about clk_sys / 14 are clamped,
-// and rates of 0 or below give the slowest one (about 2^33 cycles per step).
-static inline void stepdir_set_speed(PIO pio, uint sm, float freq, bool dir) {
-    float cmd = freq > 0.0f ? (float)clock_get_hz(clk_sys) / (2.0f * freq) - 7.0f : 4294967296.0f;
-    // Bit 0 of the command is DIR, so round to the nearest value with that parity
-    cmd += 1.0f - (float)dir;
-    uint32_t cmd_bits;
-    if (cmd <= 0.0f) {
-        cmd_bits = 0;
-    } else if (cmd >= 4294967296.0f) {
-        cmd_bits = UINT32_MAX;
-    } else {
-        cmd_bits = (uint32_t)cmd;
-    }
-    // Drop any command that hasn't been picked up yet, so this one is next
+// Picked up at the start of the next half period
+static inline void stepdir_set_speed(PIO pio, uint sm, float freq, bool dir)
+{
+    // Both directions take 2 * (cmd & ~1u) + 16 cycles per step.
+    float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
+    uint32_t cmd = delay > 0.0f ? (uint32_t)delay : 0;
     pio_sm_clear_fifos(pio, sm);
-    pio_sm_put(pio, sm, (cmd_bits & ~1u) | dir);
+    pio_sm_put(pio, sm, (cmd & ~1u) | dir);
 }
 
-// Start stepping from a stopped state. Execution restarts from the top, so a
-// long delay left over from before the stop isn't finished first.
-static inline void stepdir_start(PIO pio, uint sm, uint offset, float freq, bool dir) {
+// Starts from the top, so a long delay left over from before the stop isn't finished first
+static inline void stepdir_start(PIO pio, uint sm, uint offset, float freq, bool dir)
+{
     stepdir_set_speed(pio, sm, freq, dir);
     pio_sm_exec(pio, sm, pio_encode_jmp(offset));
     pio_sm_set_enabled(pio, sm, true);
 }
 
-// Stop stepping and drive STEP low. A step whose rising edge was already output
-// is included in the position.
-static inline void stepdir_stop(PIO pio, uint sm) {
+static inline void stepdir_stop(PIO pio, uint sm)
+{
     pio_sm_set_enabled(pio, sm, false);
-    pio_sm_exec(pio, sm, pio_encode_nop() | pio_encode_sideset_opt(1, 0));
 }
 
-// Read the position, running or stopped. The injected instructions delay the
-// step output by one cycle each and never stall the state machine.
-static inline int32_t stepdir_get_position(PIO pio, uint sm) {
+// Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
+static inline int32_t stepdir_get_position(PIO pio, uint sm)
+{
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_y));
     pio_sm_exec(pio, sm, pio_encode_push(false, false));
     return (int32_t)pio_sm_get_blocking(pio, sm);
