@@ -2,7 +2,7 @@
 ; OSR holds the command: bits 31..1 = half-period delay, bit 0 = DIR. Y holds the position.
 ; STEP is side-set; DIR is the OUT pin and also the JMP pin (read back to choose the count direction).
 
-.program stepdir
+.program stepper_motor_driver
 .side_set 1 opt
 
 .wrap_target
@@ -35,13 +35,13 @@ step_up_done:
 #include "hardware/clocks.h"
 
 // pin = STEP, pin + 1 = DIR; the state machine is left stopped
-static inline void stepdir_program_init(PIO pio, uint sm, uint offset, uint pin)
+static inline void stepper_motor_driver_program_init(PIO pio, uint sm, uint offset, uint pin)
 {
     pio_gpio_init(pio, pin);
     pio_gpio_init(pio, pin + 1);
     pio_sm_set_consecutive_pindirs(pio, sm, pin, 2, true);
 
-    pio_sm_config c = stepdir_program_get_default_config(offset);
+    pio_sm_config c = stepper_motor_driver_program_get_default_config(offset);
     sm_config_set_sideset_pins(&c, pin);
     sm_config_set_out_pins(&c, pin + 1, 1);
     sm_config_set_jmp_pin(&c, pin + 1);
@@ -49,7 +49,7 @@ static inline void stepdir_program_init(PIO pio, uint sm, uint offset, uint pin)
 }
 
 // Picked up at the start of the next half period
-static inline void stepdir_set_speed(PIO pio, uint sm, float freq, bool dir)
+static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float freq, bool dir)
 {
     // Both directions take 2 * (cmd & ~1u) + 16 cycles per step.
     float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
@@ -59,20 +59,20 @@ static inline void stepdir_set_speed(PIO pio, uint sm, float freq, bool dir)
 }
 
 // Starts from the top, so a long delay left over from before the stop isn't finished first
-static inline void stepdir_start(PIO pio, uint sm, uint offset, float freq, bool dir)
+static inline void stepper_motor_driver_start(PIO pio, uint sm, uint offset, float freq, bool dir)
 {
-    stepdir_set_speed(pio, sm, freq, dir);
+    stepper_motor_driver_set_speed(pio, sm, freq, dir);
     pio_sm_exec(pio, sm, pio_encode_jmp(offset));
     pio_sm_set_enabled(pio, sm, true);
 }
 
-static inline void stepdir_stop(PIO pio, uint sm)
+static inline void stepper_motor_driver_stop(PIO pio, uint sm)
 {
     pio_sm_set_enabled(pio, sm, false);
 }
 
 // Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
-static inline int32_t stepdir_get_position(PIO pio, uint sm)
+static inline int32_t stepper_motor_driver_get_position(PIO pio, uint sm)
 {
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_y));
     pio_sm_exec(pio, sm, pio_encode_push(false, false));
