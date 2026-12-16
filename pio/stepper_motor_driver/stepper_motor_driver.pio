@@ -32,6 +32,7 @@ step_up_done:
 
 % c-sdk {
 
+#include <math.h>
 #include "hardware/clocks.h"
 
 // pin = STEP, pin + 1 = DIR; the state machine is left stopped
@@ -48,9 +49,12 @@ static inline void stepper_motor_driver_program_init(PIO pio, uint sm, uint offs
     pio_sm_init(pio, sm, offset, &c);
 }
 
+// steps_per_second is signed: >= 0 drives DIR high and counts up. It must not be 0.
 // Picked up at the start of the next half period
-static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float freq, bool dir)
+static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float steps_per_second)
 {
+    const bool dir = steps_per_second >= 0.0f;
+    const float freq = fabs(steps_per_second);
     // Both directions take 2 * (cmd & ~1u) + 16 cycles per step.
     float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
     uint32_t cmd = delay > 0.0f ? (uint32_t)delay : 0;
@@ -59,9 +63,9 @@ static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float freq, 
 }
 
 // Starts from the top, so a long delay left over from before the stop isn't finished first
-static inline void stepper_motor_driver_start(PIO pio, uint sm, uint offset, float freq, bool dir)
+static inline void stepper_motor_driver_start(PIO pio, uint sm, uint offset, float steps_per_second)
 {
-    stepper_motor_driver_set_speed(pio, sm, freq, dir);
+    stepper_motor_driver_set_speed(pio, sm, steps_per_second);
     pio_sm_exec(pio, sm, pio_encode_jmp(offset));
     pio_sm_set_enabled(pio, sm, true);
 }
@@ -72,7 +76,7 @@ static inline void stepper_motor_driver_stop(PIO pio, uint sm)
 }
 
 // Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
-static inline int32_t stepper_motor_driver_get_stepcount(PIO pio, uint sm)
+static inline int32_t stepper_motor_driver_get_position(PIO pio, uint sm)
 {
     pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_y));
     pio_sm_exec(pio, sm, pio_encode_push(false, false));

@@ -15,10 +15,8 @@
 
 // STEP on this GPIO, DIR is on STEP_PIN + 1
 #ifndef STEP_PIN
-#define STEP_PIN 2
+#define STEP_PIN 0
 #endif
-
-#define STEP_RATE 1000.0f // steps per second
 
 int main() {
     stdio_init_all();
@@ -33,20 +31,20 @@ int main() {
     stepper_motor_driver_program_init(pio, sm, offset, STEP_PIN);
 
     while (true) {
-        stepper_motor_driver_start(pio, sm, offset, STEP_RATE, true);
+        stepper_motor_driver_start(pio, sm, offset, 1000.0f);
         for (int i = 0; i < 10; i++) {
             sleep_ms(200);
-            printf("forwards,  position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
+            printf("forwards,  position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
         }
 
-        stepper_motor_driver_set_speed(pio, sm, STEP_RATE, false);
-        for (int i = 0; i < 10; i++) {
+        stepper_motor_driver_set_speed(pio, sm, -2000.0f);
+        for (int i = 0; i < 5; i++) {
             sleep_ms(200);
-            printf("backwards, position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
+            printf("backwards, position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
         }
 
         stepper_motor_driver_stop(pio, sm);
-        printf("stopped,   position %d\n", (int)stepper_motor_driver_get_stepcount(pio, sm));
+        printf("stopped,   position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
         sleep_ms(1000);
     }
 }
