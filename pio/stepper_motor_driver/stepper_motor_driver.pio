@@ -57,9 +57,9 @@ static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float steps_
     const float freq = fabs(steps_per_second);
     // Both directions take 2 * (cmd & ~1u) + 16 cycles per step.
     float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
-    uint32_t cmd = delay > 0.0f ? (uint32_t)delay : 0;
+    uint32_t cmd = ((delay > 0.0f ? (uint32_t)delay : 0)  & ~1u) | dir;
     pio_sm_clear_fifos(pio, sm);
-    pio_sm_put(pio, sm, (cmd & ~1u) | dir);
+    pio_sm_put(pio, sm, cmd);
 }
 
 // Starts from the top, so a long delay left over from before the stop isn't finished first
