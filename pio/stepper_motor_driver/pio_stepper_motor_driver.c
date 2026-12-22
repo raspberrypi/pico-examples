@@ -31,13 +31,13 @@ int main() {
     stepper_motor_driver_program_init(pio, sm, offset, STEP_PIN);
 
     while (true) {
-        stepper_motor_driver_start(pio, sm, offset, 1000.0f);
+        stepper_motor_driver_set_speed(pio, sm, offset, 1000.0f);
         for (int i = 0; i < 10; i++) {
             sleep_ms(200);
             printf("forwards,  position %d\n", (int)stepper_motor_driver_get_position(pio, sm));
         }
 
-        stepper_motor_driver_set_speed(pio, sm, -2000.0f);
+        stepper_motor_driver_set_speed(pio, sm, offset, -2000.0f);
         for (int i = 0; i < 5; i++) {
             sleep_ms(200);
             printf("backwards, position %d\n", (int)stepper_motor_driver_get_position(pio, sm));

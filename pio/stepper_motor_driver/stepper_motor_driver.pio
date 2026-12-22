@@ -35,7 +35,13 @@ step_up_done:
 #include <math.h>
 #include "hardware/clocks.h"
 
-// pin = STEP, pin + 1 = DIR; the state machine is left stopped
+// Slowest rate in steps/s; stepper_motor_driver_set_speed() stops the SM below it. A running SM takes a new command
+// only at the start of a half period, so at this rate a command waits up to 0.5 s, whatever the clock.
+// Slower motion is left to the caller.
+#define STEPS_MIN_FREQ 1.0f
+
+// pin = STEP, pin + 1 = DIR; the state machine is left stopped. Its clock divider stays at 1, which
+// stepper_motor_driver_set_speed() relies on.
 static inline void stepper_motor_driver_program_init(PIO pio, uint sm, uint offset, uint pin)
 {
     pio_gpio_init(pio, pin);
@@ -49,30 +55,46 @@ static inline void stepper_motor_driver_program_init(PIO pio, uint sm, uint offs
     pio_sm_init(pio, sm, offset, &c);
 }
 
-// steps_per_second is signed: >= 0 drives DIR high and counts up. It must not be 0.
-// Picked up at the start of the next half period
-static inline void stepper_motor_driver_set_speed(PIO pio, uint sm, float steps_per_second)
+static inline bool stepper_motor_driver_is_running(PIO pio, uint sm)
 {
-    const bool dir = steps_per_second >= 0.0f;
-    const float freq = fabs(steps_per_second);
-    // Both directions take 2 * (cmd & ~1u) + 16 cycles per step.
-    float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
-    uint32_t cmd = delay > 0.0f ? (uint32_t)delay : 0;
-    pio_sm_clear_fifos(pio, sm);
-    pio_sm_put(pio, sm, (cmd & ~1u) | dir);
+    return pio->ctrl & (1u << (PIO_CTRL_SM_ENABLE_LSB + sm));
 }
 
-// Starts from the top, so a long delay left over from before the stop isn't finished first
-static inline void stepper_motor_driver_start(PIO pio, uint sm, uint offset, float steps_per_second)
-{
-    stepper_motor_driver_set_speed(pio, sm, steps_per_second);
-    pio_sm_exec(pio, sm, pio_encode_jmp(offset));
-    pio_sm_set_enabled(pio, sm, true);
-}
-
+// Writes CTRL only if running: it is shared by all four SMs and pio_sm_set_enabled() updates it read-modify-write
 static inline void stepper_motor_driver_stop(PIO pio, uint sm)
 {
-    pio_sm_set_enabled(pio, sm, false);
+    if (stepper_motor_driver_is_running(pio, sm)) {
+        pio_sm_set_enabled(pio, sm, false);
+    }
+}
+
+// steps_per_second is signed: positive drives DIR high and counts up. Below STEPS_MIN_FREQ in
+// magnitude, 0 included, the SM is stopped rather than left creeping and false is returned, so the
+// caller knows to make those steps itself; a faster rate starts it again and returns true.
+// A running SM picks the new rate up at the start of the next half period.
+static inline bool stepper_motor_driver_set_speed(PIO pio, uint sm, uint offset, float steps_per_second)
+{
+    const float freq = fabsf(steps_per_second);
+    if (!(freq >= STEPS_MIN_FREQ)) {  // negated so that NaN stops too
+        stepper_motor_driver_stop(pio, sm);
+        return false;
+    }
+
+    // Both directions take 2 * D + 16 cycles per step. D is largest at STEPS_MIN_FREQ, about
+    // clk_sys / (2 * STEPS_MIN_FREQ): with STEPS_MIN_FREQ >= 1 it fits 32 bits at any clock.
+    const float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
+    uint32_t cmd = delay > 0.0f ? (uint32_t)delay & ~1u : 0;
+    cmd |= steps_per_second > 0.0f;  // DIR; the whole word is ready before the FIFO is cleared
+
+    const bool running = stepper_motor_driver_is_running(pio, sm);
+    pio_sm_clear_fifos(pio, sm);
+    pio_sm_put(pio, sm, cmd);
+    if (!running) {
+        // Start from the top, so a long delay left over from before the stop isn't finished first
+        pio_sm_exec(pio, sm, pio_encode_jmp(offset));
+        pio_sm_set_enabled(pio, sm, true);
+    }
+    return true;
 }
 
 // Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
