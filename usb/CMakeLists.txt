@@ -42,6 +42,9 @@ function(family_add_subdirectory DIR)
     endif()
 endfunction()
 
+# dev_lowlevel accesses the USB controller directly without TinyUSB.
+add_subdirectory_exclude_platforms(device/dev_lowlevel host)
+
 if (TARGET tinyusb_device)
     add_subdirectory(device)
 else ()
