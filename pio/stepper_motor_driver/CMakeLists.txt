@@ -1,0 +1,14 @@
+add_executable(pio_stepper_motor_driver)
+
+pico_generate_pio_header(pio_stepper_motor_driver ${CMAKE_CURRENT_LIST_DIR}/stepper_motor_driver.pio)
+
+target_sources(pio_stepper_motor_driver PRIVATE pio_stepper_motor_driver.c)
+
+target_link_libraries(pio_stepper_motor_driver PRIVATE pico_stdlib hardware_pio)
+
+pico_enable_stdio_usb(pio_stepper_motor_driver 1)
+
+pico_add_extra_outputs(pio_stepper_motor_driver)
+
+# add url via pico_set_program_url
+example_auto_set_url(pio_stepper_motor_driver)

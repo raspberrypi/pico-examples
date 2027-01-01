@@ -1,0 +1,108 @@
+; Step/dir generator with built-in position counter (RP2040 + RP2350).
+; OSR holds the command: bits 31..1 = half-period delay, bit 0 = DIR. Y holds the position.
+; STEP is side-set; DIR is the OUT pin and also the JMP pin (read back to choose the count direction).
+
+.program stepper_motor_driver
+.side_set 1 opt
+
+.wrap_target
+    mov x, osr          side 0      ; STEP falling edge
+    pull noblock                    ; newest command, or keep the current one (X)
+    mov pins, osr                   ; DIR changes only while STEP is low
+    mov x, osr
+low:
+    jmp x--, low
+    jmp pin, step_up
+    jmp y--, high       side 1 [5]  ; Matches step_up plus DIR=1's extra cycle in each delay loop
+high:
+    mov x, osr
+    pull noblock
+    mov x, osr
+high_loop:
+    jmp x--, high_loop
+.wrap
+
+step_up:                            ; Y + 1 == ~(~Y - 1)
+    mov x, ~y
+    jmp x--, step_up_done
+step_up_done:
+    mov y, ~x           side 1      ; STEP rising edge + Y++ in one cycle
+    jmp high
+
+
+% c-sdk {
+
+#include <math.h>
+#include "hardware/clocks.h"
+
+// Slowest rate in steps/s; stepper_motor_driver_set_speed() stops the SM below it. A running SM takes a new command
+// only at the start of a half period, so at this rate a command waits up to 0.5 s, whatever the clock.
+// Slower motion is left to the caller.
+#define STEPS_MIN_FREQ 1.0f
+
+// pin = STEP, pin + 1 = DIR; the state machine is left stopped. Its clock divider stays at 1, which
+// stepper_motor_driver_set_speed() relies on.
+static inline void stepper_motor_driver_program_init(PIO pio, uint sm, uint offset, uint pin)
+{
+    pio_gpio_init(pio, pin);
+    pio_gpio_init(pio, pin + 1);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 2, true);
+
+    pio_sm_config c = stepper_motor_driver_program_get_default_config(offset);
+    sm_config_set_sideset_pins(&c, pin);
+    sm_config_set_out_pins(&c, pin + 1, 1);
+    sm_config_set_jmp_pin(&c, pin + 1);
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+static inline bool stepper_motor_driver_is_running(PIO pio, uint sm)
+{
+    return pio->ctrl & (1u << (PIO_CTRL_SM_ENABLE_LSB + sm));
+}
+
+// Writes CTRL only if running: it is shared by all four SMs and pio_sm_set_enabled() updates it read-modify-write
+static inline void stepper_motor_driver_stop(PIO pio, uint sm)
+{
+    if (stepper_motor_driver_is_running(pio, sm)) {
+        pio_sm_set_enabled(pio, sm, false);
+    }
+}
+
+// steps_per_second is signed: positive drives DIR high and counts up. Below STEPS_MIN_FREQ in
+// magnitude, 0 included, the SM is stopped rather than left creeping and false is returned, so the
+// caller knows to make those steps itself; a faster rate starts it again and returns true.
+// A running SM picks the new rate up at the start of the next half period.
+static inline bool stepper_motor_driver_set_speed(PIO pio, uint sm, uint offset, float steps_per_second)
+{
+    const float freq = fabsf(steps_per_second);
+    if (!(freq >= STEPS_MIN_FREQ)) {  // negated so that NaN stops too
+        stepper_motor_driver_stop(pio, sm);
+        return false;
+    }
+
+    // Both directions take 2 * D + 16 cycles per step. D is largest at STEPS_MIN_FREQ, about
+    // clk_sys / (2 * STEPS_MIN_FREQ): with STEPS_MIN_FREQ >= 1 it fits 32 bits at any clock.
+    const float delay = (float)clock_get_hz(clk_sys) / (2.0f * freq) - 8.0f;
+    uint32_t cmd = delay > 0.0f ? (uint32_t)delay & ~1u : 0;
+    cmd |= steps_per_second > 0.0f;  // DIR; the whole word is ready before the FIFO is cleared
+
+    const bool running = stepper_motor_driver_is_running(pio, sm);
+    pio_sm_clear_fifos(pio, sm);
+    pio_sm_put(pio, sm, cmd);
+    if (!running) {
+        // Start from the top, so a long delay left over from before the stop isn't finished first
+        pio_sm_exec(pio, sm, pio_encode_jmp(offset));
+        pio_sm_set_enabled(pio, sm, true);
+    }
+    return true;
+}
+
+// Works running or stopped; the injected instructions cost the SM one cycle each and never stall it
+static inline int32_t stepper_motor_driver_get_position(PIO pio, uint sm)
+{
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_isr, pio_y));
+    pio_sm_exec(pio, sm, pio_encode_push(false, false));
+    return (int32_t)pio_sm_get_blocking(pio, sm);
+}
+
+%}
